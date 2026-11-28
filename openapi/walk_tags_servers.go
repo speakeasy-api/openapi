@@ -89,6 +89,10 @@ func walkVariables(ctx context.Context, variables *sequencedmap.Map[string, *Ser
 }
 
 func walkVariable(_ context.Context, variable *ServerVariable, loc []LocationContext, openAPI *OpenAPI, yield func(WalkItem) bool) bool {
+	if variable == nil {
+		return true
+	}
+
 	variableMatchFunc := getMatchFunc(variable)
 
 	if !yield(WalkItem{Match: variableMatchFunc, Location: loc, OpenAPI: openAPI}) {

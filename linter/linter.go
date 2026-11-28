@@ -3,6 +3,7 @@ package linter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"sort"
 	"sync"
@@ -77,6 +78,7 @@ func (l *Linter[T]) runRules(ctx context.Context, docInfo *DocumentInfo[T], opts
 	enabledRules := l.getEnabledRules()
 
 	type ruleJob struct {
+		ruleID string
 		runner RuleRunner[T]
 		config RuleConfig
 	}
@@ -84,7 +86,8 @@ func (l *Linter[T]) runRules(ctx context.Context, docInfo *DocumentInfo[T], opts
 	// Pre-filter rules and build job list
 	var jobs []ruleJob
 	for _, rule := range enabledRules {
-		ruleConfig := l.getRuleConfig(rule.ID())
+		ruleID := rule.ID()
+		ruleConfig := l.getRuleConfig(ruleID)
 
 		// Skip if disabled (though getEnabledRules should handle this, double check)
 		if ruleConfig.Enabled != nil && !*ruleConfig.Enabled {
@@ -124,7 +127,7 @@ func (l *Linter[T]) runRules(ctx context.Context, docInfo *DocumentInfo[T], opts
 			ruleConfig.ResolveOptions = &resolveOpts
 		}
 
-		jobs = append(jobs, ruleJob{runner: rule, config: ruleConfig})
+		jobs = append(jobs, ruleJob{ruleID: ruleID, runner: rule, config: ruleConfig})
 	}
 
 	// Each goroutine writes to its own slot — no mutex needed
@@ -133,10 +136,21 @@ func (l *Linter[T]) runRules(ctx context.Context, docInfo *DocumentInfo[T], opts
 
 	for i, job := range jobs {
 		wg.Add(1)
-		go func(idx int, r RuleRunner[T], cfg RuleConfig) {
+		go func(idx int, ruleID string, r RuleRunner[T], cfg RuleConfig) {
 			defer wg.Done()
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					results[idx] = []error{
+						&validation.Error{
+							UnderlyingError: fmt.Errorf("rule panicked: %v", recovered),
+							Severity:        validation.SeverityError,
+							Rule:            ruleID,
+						},
+					}
+				}
+			}()
 			results[idx] = r.Run(ctx, docInfo, &cfg)
-		}(i, job.runner, job.config)
+		}(i, job.ruleID, job.runner, job.config)
 	}
 
 	wg.Wait()

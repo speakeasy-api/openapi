@@ -15,6 +15,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// ErrExternalRefNotAllowed is returned when resolving an external reference while
+// ResolveOptions.DisableExternalRefs is enabled.
+var ErrExternalRefNotAllowed = errors.New("external reference not allowed")
+
 type ResolutionTarget interface {
 	InitCache()
 
@@ -147,7 +151,7 @@ func Resolve[T any](ctx context.Context, ref Reference, unmarshaler Unmarshal[T]
 			ResolvedDocument:     opts.TargetDocument,
 		}, validationErrs, nil
 	} else if opts.DisableExternalRefs {
-		return nil, nil, errors.New("external reference not allowed")
+		return nil, nil, ErrExternalRefNotAllowed
 	}
 
 	cd, cdOK := opts.RootDocument.GetCachedReferenceDocument(absDocPath)

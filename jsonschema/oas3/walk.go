@@ -66,6 +66,9 @@ func walkSchema(ctx context.Context, schema *JSONSchema[Referenceable], loc walk
 
 	if schema.IsSchema() {
 		js := schema.GetSchema()
+		if js == nil {
+			return true
+		}
 
 		// Walk through allOf schemas
 		for i, schema := range js.AllOf {
