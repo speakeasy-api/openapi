@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"sync"
 
@@ -142,7 +143,7 @@ func (l *Linter[T]) runRules(ctx context.Context, docInfo *DocumentInfo[T], opts
 				if recovered := recover(); recovered != nil {
 					results[idx] = []error{
 						&validation.Error{
-							UnderlyingError: fmt.Errorf("rule panicked: %v", recovered),
+							UnderlyingError: fmt.Errorf("rule panicked: %v\n%s", recovered, debug.Stack()),
 							Severity:        validation.SeverityError,
 							Rule:            ruleID,
 						},

@@ -45,4 +45,5 @@ func TestLinter_RecoversRulePanic(t *testing.T) {
 	assert.Equal(t, "test-panicking-rule", vErr.Rule)
 	assert.Equal(t, validation.SeverityError, vErr.Severity)
 	assert.Contains(t, vErr.UnderlyingError.Error(), "panicked")
+	assert.Contains(t, vErr.UnderlyingError.Error(), "panickingRule")
 }

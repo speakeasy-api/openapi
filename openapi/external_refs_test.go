@@ -16,10 +16,15 @@ import (
 func TestOpenAPI_FindExternalRefs_And_ValidateNoExternalRefs(t *testing.T) {
 	t.Parallel()
 
+	type expectedExternalRef struct {
+		ref      references.Reference
+		location string
+	}
+
 	tests := []struct {
 		name         string
 		spec         string
-		expectedRefs []references.Reference
+		expectedRefs []expectedExternalRef
 	}{
 		{
 			name: "self-contained document with internal references and literal examples",
@@ -81,7 +86,9 @@ paths:
               schema:
                 $ref: "https://example.com/schemas/pet.yaml#/Pet"
 `,
-			expectedRefs: []references.Reference{"https://example.com/schemas/pet.yaml#/Pet"},
+			expectedRefs: []expectedExternalRef{
+				{ref: "https://example.com/schemas/pet.yaml#/Pet", location: "/paths/~1pets/get/responses/200/content/application~1json/schema"},
+			},
 		},
 		{
 			name: "relative file pathItem reference",
@@ -93,7 +100,9 @@ paths:
   /pets:
     $ref: "./paths/pets.yaml"
 `,
-			expectedRefs: []references.Reference{"./paths/pets.yaml"},
+			expectedRefs: []expectedExternalRef{
+				{ref: "./paths/pets.yaml", location: "/paths/~1pets"},
+			},
 		},
 		{
 			name: "external references across component and operation reference types",
@@ -129,15 +138,15 @@ components:
     ApiKey:
       $ref: "./security.yaml#/ApiKey"
 `,
-			expectedRefs: []references.Reference{
-				"./params.yaml#/PageParam",
-				"file:///tmp/request.yaml#/CreatePet",
-				"./responses.yaml#/PetResponse",
-				"./headers.yaml#/XRate",
-				"./examples.yaml#/SamplePet",
-				"./links.yaml#/NextPage",
-				"./callbacks.yaml#/OnEvent",
-				"./security.yaml#/ApiKey",
+			expectedRefs: []expectedExternalRef{
+				{ref: "./params.yaml#/PageParam", location: "/paths/~1pets/post/parameters/0"},
+				{ref: "file:///tmp/request.yaml#/CreatePet", location: "/paths/~1pets/post/requestBody"},
+				{ref: "./responses.yaml#/PetResponse", location: "/paths/~1pets/post/responses/200"},
+				{ref: "./headers.yaml#/XRate", location: "/components/headers/XRate"},
+				{ref: "./examples.yaml#/SamplePet", location: "/components/examples/SamplePet"},
+				{ref: "./links.yaml#/NextPage", location: "/components/links/NextPage"},
+				{ref: "./callbacks.yaml#/OnEvent", location: "/components/callbacks/OnEvent"},
+				{ref: "./security.yaml#/ApiKey", location: "/components/securitySchemes/ApiKey"},
 			},
 		},
 		{
@@ -159,7 +168,9 @@ paths:
               schema:
                 $ref: *sharedRef
 `,
-			expectedRefs: []references.Reference{"https://example.com/schemas/shared.yaml"},
+			expectedRefs: []expectedExternalRef{
+				{ref: "https://example.com/schemas/shared.yaml", location: "/paths/~1pets/get/responses/200/content/application~1json/schema"},
+			},
 		},
 		{
 			name: "YAML merge key merging external reference into schema",
@@ -181,7 +192,9 @@ paths:
               schema:
                 <<: *template
 `,
-			expectedRefs: []references.Reference{"https://example.com/schemas/merged.yaml"},
+			expectedRefs: []expectedExternalRef{
+				{ref: "https://example.com/schemas/merged.yaml", location: "/paths/~1pets/get/responses/200/content/application~1json/schema"},
+			},
 		},
 		{
 			name: "YAML merge key merging external reference into response",
@@ -199,13 +212,15 @@ paths:
         "200":
           <<: *respTemplate
 `,
-			expectedRefs: []references.Reference{"https://example.com/responses/pet.yaml"},
+			expectedRefs: []expectedExternalRef{
+				{ref: "https://example.com/responses/pet.yaml", location: "/paths/~1pets/get/responses/200"},
+			},
 		},
 		{
 			name: "JSON unicode-escaped $ref key",
 			spec: `{"openapi":"3.0.3","info":{"title":"Pet API","version":"1.0.0"},"components":{"schemas":{"Pet":{"\u0024ref":"https://example.com/schemas/pet.json"}}}}`,
-			expectedRefs: []references.Reference{
-				"https://example.com/schemas/pet.json",
+			expectedRefs: []expectedExternalRef{
+				{ref: "https://example.com/schemas/pet.json", location: "/components/schemas/Pet"},
 			},
 		},
 	}
@@ -220,19 +235,30 @@ paths:
 
 			found, findErr := doc.FindExternalRefs(ctx)
 			require.NoError(t, findErr)
-			gotRefs := make([]references.Reference, 0, len(found))
+			got := make([]expectedExternalRef, 0, len(found))
 			for _, item := range found {
-				gotRefs = append(gotRefs, item.Reference)
-				assert.NotEmpty(t, item.Location)
+				got = append(got, expectedExternalRef{
+					ref:      item.Reference,
+					location: string(item.Location.ToJSONPointer()),
+				})
 			}
 
 			if len(tt.expectedRefs) == 0 {
-				assert.Empty(t, gotRefs)
+				assert.Empty(t, got)
 				require.NoError(t, doc.ValidateNoExternalRefs(ctx))
 			} else {
-				assert.ElementsMatch(t, tt.expectedRefs, gotRefs)
+				assert.ElementsMatch(t, tt.expectedRefs, got)
 				valErr := doc.ValidateNoExternalRefs(ctx)
 				require.ErrorIs(t, valErr, references.ErrExternalRefNotAllowed)
+
+				var joined interface{ Unwrap() []error }
+				require.ErrorAs(t, valErr, &joined)
+				unwrapped := joined.Unwrap()
+				require.Len(t, unwrapped, len(tt.expectedRefs))
+				for _, exp := range tt.expectedRefs {
+					assert.Contains(t, valErr.Error(), exp.location)
+					assert.Contains(t, valErr.Error(), string(exp.ref))
+				}
 			}
 		})
 	}

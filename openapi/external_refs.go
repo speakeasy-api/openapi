@@ -135,7 +135,11 @@ func (o *OpenAPI) ValidateNoExternalRefs(ctx context.Context) error {
 
 	errs := make([]error, 0, len(extRefs))
 	for _, ext := range extRefs {
-		errs = append(errs, fmt.Errorf("%w: %s", references.ErrExternalRefNotAllowed, ext.Reference))
+		if loc := ext.Location.ToJSONPointer(); loc != "" {
+			errs = append(errs, fmt.Errorf("%w at %s: %s", references.ErrExternalRefNotAllowed, loc, ext.Reference))
+		} else {
+			errs = append(errs, fmt.Errorf("%w: %s", references.ErrExternalRefNotAllowed, ext.Reference))
+		}
 	}
 	return errors.Join(errs...)
 }
