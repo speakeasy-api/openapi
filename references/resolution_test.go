@@ -507,6 +507,7 @@ func TestResolve_Errors(t *testing.T) {
 		assert.Nil(t, validationErrs)
 		assert.Nil(t, result)
 		assert.Contains(t, err.Error(), "external reference not allowed")
+		assert.ErrorIs(t, err, ErrExternalRefNotAllowed)
 	})
 }
 

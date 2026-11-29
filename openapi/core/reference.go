@@ -37,7 +37,7 @@ func (r *Reference[T]) Unmarshal(ctx context.Context, parentName string, node *y
 		return []error{validation.NewValidationError(validation.SeverityError, validation.RuleValidationTypeMismatch, validation.NewTypeMismatchError(parentName, "reference expected `object`, got %s", yml.NodeKindToString(resolvedNode.Kind)), resolvedNode)}, nil
 	}
 
-	if _, _, ok := yml.GetMapElementNodes(ctx, resolvedNode, "$ref"); ok {
+	if hasRefKey(resolvedNode) {
 		return marshaller.UnmarshalModel(ctx, node, r)
 	}
 
@@ -52,6 +52,17 @@ func (r *Reference[T]) Unmarshal(ctx context.Context, parentName string, node *y
 	r.SetValid(r.Object.GetValid(), r.Object.GetValidYaml() && len(validationErrs) == 0)
 
 	return validationErrs, nil
+}
+
+func hasRefKey(node *yaml.Node) bool {
+	content := yml.ResolveMergeKeys(node.Content)
+	for i := 0; i+1 < len(content); i += 2 {
+		keyNode := yml.ResolveAlias(content[i])
+		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == "$ref" {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Reference[T]) SyncChanges(ctx context.Context, model any, valueNode *yaml.Node) (*yaml.Node, error) {
