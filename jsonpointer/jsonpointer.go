@@ -181,7 +181,7 @@ func getMapTarget(sourceVal reflect.Value, currentPart navigationPart, stack []n
 	}
 
 	target := sourceValElem.MapIndex(keyValue)
-	if !target.IsValid() || target.IsZero() {
+	if !target.IsValid() {
 		return nil, nil, ErrNotFound.Wrap(fmt.Errorf("key %s not found in map at %s", keyStr, currentPath))
 	}
 

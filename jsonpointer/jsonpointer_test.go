@@ -846,3 +846,147 @@ func TestPartsToJSONPointer_Success(t *testing.T) {
 		})
 	}
 }
+
+func TestGetTarget_ZeroValuedMapEntries_Success(t *testing.T) {
+	t.Parallel()
+
+	type counts struct {
+		Retries map[string]int `key:"retries"`
+	}
+	zeroInt := (*int)(nil)
+
+	tests := []struct {
+		name     string
+		source   any
+		pointer  JSONPointer
+		expected any
+	}{
+		{
+			name:     "int zero",
+			source:   map[string]int{"retries": 0},
+			pointer:  "/retries",
+			expected: 0,
+		},
+		{
+			name:     "int zero nested in map",
+			source:   map[string]any{"counts": map[string]int{"retries": 0}},
+			pointer:  "/counts/retries",
+			expected: 0,
+		},
+		{
+			name:     "int zero nested in struct",
+			source:   map[string]any{"counts": counts{Retries: map[string]int{"a": 0}}},
+			pointer:  "/counts/retries/a",
+			expected: 0,
+		},
+		{
+			name:     "float zero",
+			source:   map[string]float64{"ratio": 0.0},
+			pointer:  "/ratio",
+			expected: 0.0,
+		},
+		{
+			name:     "bool false",
+			source:   map[string]bool{"enabled": false},
+			pointer:  "/enabled",
+			expected: false,
+		},
+		{
+			name:     "empty string",
+			source:   map[string]string{"prefix": ""},
+			pointer:  "/prefix",
+			expected: "",
+		},
+		{
+			name:     "any holding zero int",
+			source:   map[string]any{"zero": 0},
+			pointer:  "/zero",
+			expected: 0,
+		},
+		{
+			name:     "any holding empty string",
+			source:   map[string]any{"empty": ""},
+			pointer:  "/empty",
+			expected: "",
+		},
+		{
+			name:     "any holding false",
+			source:   map[string]any{"flag": false},
+			pointer:  "/flag",
+			expected: false,
+		},
+		{
+			name:     "any holding nil",
+			source:   map[string]any{"nilVal": nil},
+			pointer:  "/nilVal",
+			expected: nil,
+		},
+		{
+			name:     "nil pointer value",
+			source:   map[string]*int{"ptr": nil},
+			pointer:  "/ptr",
+			expected: zeroInt,
+		},
+		{
+			name:     "int key with zero value",
+			source:   map[int]int{1: 0},
+			pointer:  "/1",
+			expected: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			actual, err := GetTarget(tt.source, tt.pointer)
+			require.NoError(t, err, "zero-valued entry that exists should resolve")
+			assert.Equal(t, tt.expected, actual, "should return the stored zero value")
+		})
+	}
+}
+
+func TestGetTarget_ZeroValuedMapEntries_Error(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		source  any
+		pointer JSONPointer
+	}{
+		{
+			name:    "missing key still not found",
+			source:  map[string]int{"retries": 0},
+			pointer: "/missing",
+		},
+		{
+			name:    "missing key in map of any still not found",
+			source:  map[string]any{"zero": 0},
+			pointer: "/missing",
+		},
+		{
+			name:    "traversing through nil any value is not found",
+			source:  map[string]any{"nilVal": nil},
+			pointer: "/nilVal/sub",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := GetTarget(tt.source, tt.pointer)
+			require.Error(t, err, "should fail")
+			require.ErrorIs(t, err, ErrNotFound, "should be not found")
+		})
+	}
+}
+
+func TestGetTarget_ZeroValuedMapEntries_NilPointerTraversal_Error(t *testing.T) {
+	t.Parallel()
+
+	assert.NotPanics(t, func() {
+		_, err := GetTarget(map[string]*int{"ptr": nil}, "/ptr/child")
+		require.Error(t, err, "traversing through a nil pointer value should fail")
+	}, "should not panic")
+}
