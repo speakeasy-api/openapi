@@ -391,7 +391,10 @@ func TestUpgrade_FormData_To_RequestBody_Multipart_File_Success(t *testing.T) {
                   "title": {
                     "type": "string"
                   }
-                }
+                },
+                "required": [
+                  "title"
+                ]
               }
             }
           },
@@ -960,6 +963,8 @@ paths:
                   type: string
                 b:
                   type: integer
+              required:
+                - a
         required: true
       responses:
         "200":
@@ -1057,6 +1062,117 @@ paths:
 `,
 		},
 		{
+			name: "required form fields and array encodings are kept",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+paths:
+  /x:
+    post:
+      consumes: [application/x-www-form-urlencoded, multipart/form-data]
+      parameters:
+        - {name: id, in: formData, type: string, required: true}
+        - {name: note, in: formData, type: string}
+        - {name: default, in: formData, type: array, items: {type: string}, required: true}
+        - {name: multi, in: formData, type: array, items: {type: string}, collectionFormat: multi}
+        - {name: ssv, in: formData, type: array, items: {type: string}, collectionFormat: ssv}
+        - {name: pipes, in: formData, type: array, items: {type: string}, collectionFormat: pipes}
+        - {name: tsv, in: formData, type: array, items: {type: string}, collectionFormat: tsv}
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /x:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                id:
+                  type: string
+                note:
+                  type: string
+                default:
+                  type: array
+                  items:
+                    type: string
+                multi:
+                  type: array
+                  items:
+                    type: string
+                ssv:
+                  type: array
+                  items:
+                    type: string
+                pipes:
+                  type: array
+                  items:
+                    type: string
+                tsv:
+                  type: array
+                  items:
+                    type: string
+              required:
+                - id
+                - default
+            encoding:
+              default:
+                style: form
+                explode: false
+              multi:
+                style: form
+                explode: true
+              ssv:
+                style: spaceDelimited
+                explode: false
+              pipes:
+                style: pipeDelimited
+                explode: false
+              tsv:
+                style: form
+                explode: false
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                id:
+                  type: string
+                note:
+                  type: string
+                default:
+                  type: array
+                  items:
+                    type: string
+                multi:
+                  type: array
+                  items:
+                    type: string
+                ssv:
+                  type: array
+                  items:
+                    type: string
+                pipes:
+                  type: array
+                  items:
+                    type: string
+                tsv:
+                  type: array
+                  items:
+                    type: string
+              required:
+                - id
+                - default
+        required: true
+      responses:
+        "200":
+          description: ok
+`,
+		},
+		{
 			name: "empty consumes clears the global list and media type parameters are kept",
 			input: `swagger: "2.0"
 info: {title: t, version: "1"}
@@ -1125,6 +1241,45 @@ paths:
                 a:
                   type: string
                   format: binary
+        required: false
+      responses:
+        "200":
+          description: ok
+`,
+		},
+		{
+			name: "array encodings are kept when the form media type has parameters",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+paths:
+  /x:
+    post:
+      consumes: [application/x-www-form-urlencoded; charset=utf-8]
+      parameters:
+        - {name: ids, in: formData, type: array, items: {type: string}, collectionFormat: multi}
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /x:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded; charset=utf-8:
+            schema:
+              type: object
+              properties:
+                ids:
+                  type: array
+                  items:
+                    type: string
+            encoding:
+              ids:
+                style: form
+                explode: true
         required: false
       responses:
         "200":
@@ -1215,6 +1370,10 @@ paths:
                     maxItems: 4
                   maxItems: 3
                   description: rows of cells
+            encoding:
+              grid:
+                style: form
+                explode: false
         required: false
       responses:
         "200":

@@ -145,7 +145,8 @@ func (m *MediaType) Validate(ctx context.Context, opts ...validation.Option) []e
 	mtCtx := validation.GetContextObject[MediaTypeContext](o)
 	if mtCtx != nil && mtCtx.MediaType != "" {
 		isMultipart := strings.HasPrefix(strings.ToLower(mtCtx.MediaType), "multipart/")
-		isFormURLEncoded := strings.ToLower(mtCtx.MediaType) == "application/x-www-form-urlencoded"
+		baseType, _, _ := strings.Cut(mtCtx.MediaType, ";") // ignore parameters such as charset
+		isFormURLEncoded := strings.ToLower(strings.TrimSpace(baseType)) == "application/x-www-form-urlencoded"
 
 		if core.PrefixEncoding.Present && !isMultipart {
 			errs = append(errs, validation.NewValueError(validation.SeverityError, validation.RuleValidationAllowedValues, errors.New("mediaType.prefixEncoding is only valid when the media type is multipart"), core, core.PrefixEncoding))
