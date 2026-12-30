@@ -969,6 +969,335 @@ paths:
 	require.Equal(t, expectedYAML, actualYAML, "formData without file should map to x-www-form-urlencoded and aggregate fields in object schema")
 }
 
+func TestUpgrade_FormMediaTypesAndConstraints_YAML_Success(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name: "form media types follow the operation's consumes",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+consumes: [multipart/form-data]
+paths:
+  /both:
+    post:
+      consumes: [application/json, application/x-www-form-urlencoded, multipart/form-data]
+      parameters:
+        - {name: a, in: formData, type: string}
+      responses: {"200": {description: ok}}
+  /global:
+    post:
+      parameters:
+        - {name: a, in: formData, type: string}
+      responses: {"200": {description: ok}}
+  /neither:
+    post:
+      consumes: [application/json]
+      parameters:
+        - {name: a, in: formData, type: string}
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /both:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                a:
+                  type: string
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                a:
+                  type: string
+        required: false
+      responses:
+        "200":
+          description: ok
+  /global:
+    post:
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                a:
+                  type: string
+        required: false
+      responses:
+        "200":
+          description: ok
+  /neither:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                a:
+                  type: string
+        required: false
+      responses:
+        "200":
+          description: ok
+`,
+		},
+		{
+			name: "empty consumes clears the global list and media type parameters are kept",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+consumes: [multipart/form-data]
+paths:
+  /blank:
+    post:
+      consumes: []
+      parameters:
+        - {name: a, in: formData, type: string}
+      responses: {"200": {description: ok}}
+  /charset:
+    post:
+      consumes: [Multipart/Form-Data; charset=utf-8]
+      parameters:
+        - {name: a, in: formData, type: string}
+      responses: {"200": {description: ok}}
+  /file:
+    post:
+      consumes: [application/x-www-form-urlencoded]
+      parameters:
+        - {name: a, in: formData, type: file}
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /blank:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                a:
+                  type: string
+        required: false
+      responses:
+        "200":
+          description: ok
+  /charset:
+    post:
+      requestBody:
+        content:
+          Multipart/Form-Data; charset=utf-8:
+            schema:
+              type: object
+              properties:
+                a:
+                  type: string
+        required: false
+      responses:
+        "200":
+          description: ok
+  /file:
+    post:
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                a:
+                  type: string
+                  format: binary
+        required: false
+      responses:
+        "200":
+          description: ok
+`,
+		},
+		{
+			name: "constraints are kept on parameters, items, form fields and headers",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+paths:
+  /x:
+    post:
+      parameters:
+        - {name: code, in: query, type: string, minLength: 2, maxLength: 5, pattern: "^[a-z]+$"}
+        - {name: size, in: query, type: integer, minimum: 0, exclusiveMinimum: true, maximum: 100, exclusiveMaximum: true, multipleOf: 5}
+        - name: ids
+          in: query
+          type: array
+          minItems: 1
+          maxItems: 10
+          uniqueItems: true
+          collectionFormat: multi
+          items: {type: integer, format: int64, minimum: 1}
+        - name: grid
+          in: formData
+          description: rows of cells
+          type: array
+          maxItems: 3
+          items: {type: array, maxItems: 4, items: {type: string, maxLength: 1}}
+      responses:
+        "200":
+          description: ok
+          headers:
+            X-Codes: {type: array, maxItems: 2, items: {type: string, format: uuid}}
+            X-Kind: {type: string, maxLength: 3, enum: [a, b], default: a}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /x:
+    post:
+      parameters:
+        - name: code
+          in: query
+          schema:
+            type: string
+            maxLength: 5
+            minLength: 2
+            pattern: ^[a-z]+$
+        - name: size
+          in: query
+          schema:
+            exclusiveMaximum: true
+            exclusiveMinimum: true
+            type: integer
+            multipleOf: 5
+            maximum: 100
+            minimum: 0
+        - name: ids
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: integer
+              minimum: 1
+              format: int64
+            maxItems: 10
+            minItems: 1
+            uniqueItems: true
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                grid:
+                  type: array
+                  items:
+                    type: array
+                    items:
+                      type: string
+                      maxLength: 1
+                    maxItems: 4
+                  maxItems: 3
+                  description: rows of cells
+        required: false
+      responses:
+        "200":
+          description: ok
+          headers:
+            X-Codes:
+              schema:
+                type: array
+                items:
+                  type: string
+                  format: uuid
+                maxItems: 2
+            X-Kind:
+              schema:
+                type: string
+                maxLength: 3
+                enum:
+                  - a
+                  - b
+                default: a
+`,
+		},
+		{
+			name: "missing types and items fall back to string",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+paths:
+  /x:
+    get:
+      parameters:
+        - {name: untyped, in: query}
+        - {name: no-items, in: query, type: array, collectionFormat: multi}
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /x:
+    get:
+      parameters:
+        - name: untyped
+          in: query
+          schema:
+            type: string
+        - name: no-items
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        "200":
+          description: ok
+`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+
+			swDoc, validationErrs, err := Unmarshal(ctx, strings.NewReader(tt.input))
+			require.NoError(t, err, "unmarshal should succeed")
+			require.Empty(t, validationErrs, "swagger should be valid")
+
+			oaDoc, err := Upgrade(ctx, swDoc)
+			require.NoError(t, err, "upgrade should succeed")
+			require.NotNil(t, oaDoc, "openapi document should not be nil")
+			oaDoc.GetCore().SetConfig(swDoc.GetCore().GetConfig())
+
+			var buf bytes.Buffer
+			require.NoError(t, marshaller.Marshal(ctx, oaDoc, &buf), "marshal should succeed")
+			require.Equal(t, tt.expected, buf.String(), "upgraded document should keep form media types and constraints")
+			require.Empty(t, oaDoc.Validate(ctx), "upgraded document should be valid")
+		})
+	}
+}
+
 func TestUpgrade_Response_Examples_To_Content_Example_JSON_Success(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
