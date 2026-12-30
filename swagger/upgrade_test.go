@@ -1161,6 +1161,120 @@ paths:
 `,
 		},
 		{
+			name: "empty consumes clears the global list and media type parameters are kept",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+consumes: [multipart/form-data]
+paths:
+  /blank:
+    post:
+      consumes: []
+      parameters:
+        - {name: a, in: formData, type: string}
+      responses: {"200": {description: ok}}
+  /charset:
+    post:
+      consumes: [Multipart/Form-Data; charset=utf-8]
+      parameters:
+        - {name: a, in: formData, type: string}
+      responses: {"200": {description: ok}}
+  /file:
+    post:
+      consumes: [application/x-www-form-urlencoded]
+      parameters:
+        - {name: a, in: formData, type: file}
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /blank:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                a:
+                  type: string
+        required: false
+      responses:
+        "200":
+          description: ok
+  /charset:
+    post:
+      requestBody:
+        content:
+          Multipart/Form-Data; charset=utf-8:
+            schema:
+              type: object
+              properties:
+                a:
+                  type: string
+        required: false
+      responses:
+        "200":
+          description: ok
+  /file:
+    post:
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                a:
+                  type: string
+                  format: binary
+        required: false
+      responses:
+        "200":
+          description: ok
+`,
+		},
+		{
+			name: "array encodings are kept when the form media type has parameters",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+paths:
+  /x:
+    post:
+      consumes: [application/x-www-form-urlencoded; charset=utf-8]
+      parameters:
+        - {name: ids, in: formData, type: array, items: {type: string}, collectionFormat: multi}
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /x:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded; charset=utf-8:
+            schema:
+              type: object
+              properties:
+                ids:
+                  type: array
+                  items:
+                    type: string
+            encoding:
+              ids:
+                style: form
+                explode: true
+        required: false
+      responses:
+        "200":
+          description: ok
+`,
+		},
+		{
 			name: "constraints are kept on parameters, items, form fields and headers",
 			input: `swagger: "2.0"
 info: {title: t, version: "1"}

@@ -3,6 +3,7 @@ package swagger
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -443,7 +444,7 @@ func convertOperation(root *Swagger, src *Operation) *openapi.Operation {
 
 	// Determine consumes/produces for this operation
 	consumes := src.Consumes
-	if len(consumes) == 0 {
+	if consumes == nil { // an explicitly empty list clears the global one
 		consumes = root.Consumes
 	}
 	produces := src.Produces
@@ -559,7 +560,7 @@ func convertOperation(root *Swagger, src *Operation) *openapi.Operation {
 				Schema: oas3.NewJSONSchemaFromSchema[oas3.Referenceable](obj),
 			}
 			// OAS3.0 ignores style/explode for multipart, where arrays are always sent as one part per item
-			if mt == mediaTypeFormURLEncoded {
+			if baseMediaType(mt) == mediaTypeFormURLEncoded {
 				mediaType.Encoding = formArrayEncodings(formParams)
 			}
 			rb.Content.Set(mt, mediaType)
@@ -621,25 +622,29 @@ func formArrayEncodings(formParams []*Parameter) *sequencedmap.Map[string, *open
 // formMediaTypes returns the request body media types for formData parameters: the form types the operation consumes,
 // or application/x-www-form-urlencoded if it doesn't declare one. File fields can only be sent as multipart/form-data.
 func formMediaTypes(consumes []string, formParams []*Parameter) []string {
-	for _, fp := range formParams {
-		if fp.GetType() == "file" {
-			return []string{mediaTypeMultipartForm}
-		}
-	}
+	hasFile := slices.ContainsFunc(formParams, func(fp *Parameter) bool { return fp.GetType() == "file" })
 
 	var mediaTypes []string
 	for _, mt := range consumes {
-		switch strings.ToLower(strings.TrimSpace(mt)) {
-		case mediaTypeFormURLEncoded:
-			mediaTypes = append(mediaTypes, mediaTypeFormURLEncoded)
-		case mediaTypeMultipartForm:
-			mediaTypes = append(mediaTypes, mediaTypeMultipartForm)
+		base := baseMediaType(mt)
+		if base == mediaTypeMultipartForm || (base == mediaTypeFormURLEncoded && !hasFile) {
+			mediaTypes = append(mediaTypes, strings.TrimSpace(mt))
 		}
 	}
-	if len(mediaTypes) == 0 {
+	switch {
+	case len(mediaTypes) > 0:
+		return mediaTypes
+	case hasFile:
+		return []string{mediaTypeMultipartForm}
+	default:
 		return []string{mediaTypeFormURLEncoded}
 	}
-	return mediaTypes
+}
+
+// baseMediaType returns the lowercased media type without parameters such as charset.
+func baseMediaType(mediaType string) string {
+	base, _, _ := strings.Cut(mediaType, ";")
+	return strings.ToLower(strings.TrimSpace(base))
 }
 
 func schemaForSwaggerParamType(p *Parameter, copyDescription bool) *oas3.JSONSchema[oas3.Referenceable] {

@@ -77,6 +77,22 @@ content:
         contentType: text/plain
 `,
 		},
+		{
+			name: "encoding with application/x-www-form-urlencoded and a charset parameter",
+			yml: `
+description: Test response
+content:
+  application/x-www-form-urlencoded; charset=utf-8:
+    schema:
+      type: object
+      properties:
+        name:
+          type: string
+    encoding:
+      name:
+        contentType: text/plain
+`,
+		},
 	}
 
 	for _, tt := range tests {
