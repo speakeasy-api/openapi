@@ -3,6 +3,7 @@ package swagger
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -416,14 +417,8 @@ func convertPathItem(root *Swagger, src *PathItem) *openapi.PathItem {
 // resolveParameter returns the parameter definition, looking up references in the global parameters.
 // It returns nil if the parameter can't be resolved.
 func resolveParameter(root *Swagger, rp *ReferencedParameter) *Parameter {
-	if rp == nil {
-		return nil
-	}
 	if !rp.IsReference() {
 		return rp.GetObject()
-	}
-	if root == nil || root.Parameters == nil {
-		return nil
 	}
 	p, _ := root.Parameters.Get(localComponentName(rp.GetReference()))
 	return p
@@ -431,7 +426,15 @@ func resolveParameter(root *Swagger, rp *ReferencedParameter) *Parameter {
 
 // isPayloadParameter reports whether the parameter is sent in the request payload.
 func isPayloadParameter(p *Parameter) bool {
-	return p != nil && (p.In == ParameterInBody || p.In == ParameterInFormData)
+	return p.GetIn() == ParameterInBody || p.GetIn() == ParameterInFormData
+}
+
+// globalConsumes returns the media types that apply to operations which don't declare their own.
+func globalConsumes(root *Swagger) []string {
+	if len(root.Consumes) == 0 {
+		return []string{"application/json"}
+	}
+	return root.Consumes
 }
 
 // inheritedPayloadParameters returns the path-level body/formData parameters that apply to an operation.
@@ -441,14 +444,11 @@ func inheritedPayloadParameters(root *Swagger, pathParams, opParams []*Reference
 	formFields := map[string]struct{}{}
 	for _, rp := range opParams {
 		p := resolveParameter(root, rp)
-		if p == nil {
-			continue
-		}
-		switch p.In {
+		switch p.GetIn() {
 		case ParameterInBody:
 			return nil
 		case ParameterInFormData:
-			formFields[p.Name] = struct{}{}
+			formFields[p.GetName()] = struct{}{}
 		default:
 			// Not part of the payload
 		}
@@ -457,13 +457,10 @@ func inheritedPayloadParameters(root *Swagger, pathParams, opParams []*Reference
 	var inherited []*ReferencedParameter
 	for _, rp := range pathParams {
 		p := resolveParameter(root, rp)
-		if p == nil {
+		if p.GetIn() == ParameterInBody && len(formFields) > 0 {
 			continue
 		}
-		if p.In == ParameterInBody && len(formFields) > 0 {
-			continue
-		}
-		if _, overridden := formFields[p.Name]; overridden {
+		if _, overridden := formFields[p.GetName()]; overridden {
 			continue
 		}
 		inherited = append(inherited, rp)
@@ -536,8 +533,13 @@ func convertOperation(root *Swagger, src *Operation, pathPayloadParams []*Refere
 				if gp, ok := root.Parameters.Get(name); ok && gp != nil {
 					switch gp.In {
 					case ParameterInBody:
-						// Use requestBodies reference
-						dst.RequestBody = openapi.NewReferencedRequestBodyFromRef(references.Reference("#/components/requestBodies/" + name))
+						if slices.Equal(consumes, globalConsumes(root)) {
+							// Use requestBodies reference
+							dst.RequestBody = openapi.NewReferencedRequestBodyFromRef(references.Reference("#/components/requestBodies/" + name))
+						} else {
+							// The shared requestBody uses the global media types, so inline it with the operation's own
+							bodyParam = gp
+						}
 					case ParameterInFormData:
 						formParams = append(formParams, gp)
 					default:
@@ -919,11 +921,7 @@ func convertGlobalRequestBodies(src *Swagger) *sequencedmap.Map[string, *openapi
 			Content:     sequencedmap.New[string, *openapi.MediaType](),
 		}
 		// Use global consumes or default
-		consumes := src.Consumes
-		if len(consumes) == 0 {
-			consumes = []string{"application/json"}
-		}
-		for _, mt := range consumes {
+		for _, mt := range globalConsumes(src) {
 			mt = strings.TrimSpace(mt)
 			if mt == "" {
 				continue

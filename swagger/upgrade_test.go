@@ -1736,6 +1736,65 @@ components:
             type: object
 `,
 		},
+		{
+			name: "shared body is inlined when the operation overrides consumes",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+parameters:
+  Shared: {name: body, in: body, required: true, schema: {type: object}}
+  Trace: {name: trace, in: query, type: string}
+paths:
+  /x:
+    parameters:
+      - {$ref: "#/parameters/Shared"}
+      - {$ref: "#/parameters/Trace"}
+    post:
+      consumes: [application/xml]
+      responses: {"200": {description: ok}}
+    put:
+      consumes: [application/json]
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /x:
+    post:
+      requestBody:
+        content:
+          application/xml:
+            schema:
+              type: object
+        required: true
+      responses:
+        "200":
+          description: ok
+    put:
+      requestBody:
+        $ref: '#/components/requestBodies/Shared'
+      responses:
+        "200":
+          description: ok
+    parameters:
+      - $ref: '#/components/parameters/Trace'
+components:
+  parameters:
+    Trace:
+      name: trace
+      in: query
+      schema:
+        type: string
+  requestBodies:
+    Shared:
+      content:
+        application/json:
+          schema:
+            type: object
+      required: true
+`,
+		},
 	}
 
 	for _, tt := range tests {
