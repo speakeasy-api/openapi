@@ -1740,6 +1740,7 @@ components:
 			name: "shared body is inlined when the operation overrides consumes",
 			input: `swagger: "2.0"
 info: {title: t, version: "1"}
+consumes: [text/plain]
 parameters:
   Shared: {name: body, in: body, required: true, schema: {type: object}}
   Trace: {name: trace, in: query, type: string}
@@ -1752,7 +1753,7 @@ paths:
       consumes: [application/xml]
       responses: {"200": {description: ok}}
     put:
-      consumes: [application/json]
+      consumes: [text/plain]
       responses: {"200": {description: ok}}
 `,
 			expected: `openapi: 3.0.0
@@ -1789,7 +1790,7 @@ components:
   requestBodies:
     Shared:
       content:
-        application/json:
+        text/plain:
           schema:
             type: object
       required: true
