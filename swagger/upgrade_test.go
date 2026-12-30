@@ -3,10 +3,13 @@ package swagger
 import (
 	"bytes"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/speakeasy-api/openapi/marshaller"
+	"github.com/speakeasy-api/openapi/openapi"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1504,6 +1507,396 @@ func TestUpgrade_PathLevelParameters_JSON_Success(t *testing.T) {
 `
 
 	require.Equal(t, expected, actual, "path-level non-body parameters should be preserved and mapped with schema")
+}
+
+func TestUpgrade_PreservesSemantics_Success(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name: "empty operation security removes global security",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+securityDefinitions:
+  key: {type: apiKey, name: X-Key, in: header}
+security:
+  - key: []
+paths:
+  /health:
+    get:
+      security: []
+      responses: {"200": {description: ok}}
+  /private:
+    get:
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+security:
+  - key: []
+paths:
+  /health:
+    get:
+      security: []
+      responses:
+        "200":
+          description: ok
+  /private:
+    get:
+      responses:
+        "200":
+          description: ok
+components:
+  securitySchemes:
+    key:
+      type: apiKey
+      name: X-Key
+      in: header
+`,
+		},
+		{
+			name: "basePath without host becomes a relative server",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+basePath: /api/v1
+schemes: [https]
+paths: {}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+servers:
+  - url: /api/v1
+paths: {}
+`,
+		},
+		{
+			name: "root basePath without host relies on the default server",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+basePath: /
+paths: {}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths: {}
+`,
+		},
+		{
+			name: "path-level formData becomes a requestBody on each operation",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+parameters:
+  Token: {name: token, in: formData, type: string}
+paths:
+  /login:
+    parameters:
+      - {name: password, in: formData, required: true, type: string}
+      - {$ref: "#/parameters/Token"}
+      - {name: trace, in: query, type: string}
+    post:
+      consumes: [application/x-www-form-urlencoded]
+      responses: {"200": {description: ok}}
+    put:
+      consumes: [application/x-www-form-urlencoded]
+      parameters:
+        - {name: token, in: formData, type: integer}
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /login:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                password:
+                  type: string
+                token:
+                  type: string
+        required: true
+      responses:
+        "200":
+          description: ok
+    put:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                password:
+                  type: string
+                token:
+                  type: integer
+        required: true
+      responses:
+        "200":
+          description: ok
+    parameters:
+      - name: trace
+        in: query
+        schema:
+          type: string
+`,
+		},
+		{
+			name: "path-level body becomes a requestBody unless the operation declares its own payload",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+parameters:
+  Shared: {name: body, in: body, schema: {type: object}}
+paths:
+  /inline:
+    parameters:
+      - {name: body, in: body, required: true, schema: {type: string}}
+    post:
+      responses: {"200": {description: ok}}
+  /ref:
+    parameters:
+      - {$ref: "#/parameters/Shared"}
+    post:
+      responses: {"200": {description: ok}}
+    put:
+      parameters:
+        - {name: body, in: body, schema: {type: integer}}
+      responses: {"200": {description: ok}}
+    patch:
+      consumes: [application/x-www-form-urlencoded]
+      parameters:
+        - {name: field, in: formData, type: string}
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /inline:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: string
+        required: true
+      responses:
+        "200":
+          description: ok
+  /ref:
+    post:
+      requestBody:
+        $ref: '#/components/requestBodies/Shared'
+      responses:
+        "200":
+          description: ok
+    put:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: integer
+      responses:
+        "200":
+          description: ok
+    patch:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                field:
+                  type: string
+        required: false
+      responses:
+        "200":
+          description: ok
+components:
+  requestBodies:
+    Shared:
+      content:
+        application/json:
+          schema:
+            type: object
+`,
+		},
+		{
+			name: "shared body is inlined when the operation overrides consumes",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+consumes: [text/plain]
+parameters:
+  Shared: {name: body, in: body, required: true, schema: {type: object}}
+  Trace: {name: trace, in: query, type: string}
+paths:
+  /x:
+    parameters:
+      - {$ref: "#/parameters/Shared"}
+      - {$ref: "#/parameters/Trace"}
+    post:
+      consumes: [application/xml]
+      responses: {"200": {description: ok}}
+    put:
+      consumes: [text/plain]
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /x:
+    post:
+      requestBody:
+        content:
+          application/xml:
+            schema:
+              type: object
+        required: true
+      responses:
+        "200":
+          description: ok
+    put:
+      requestBody:
+        $ref: '#/components/requestBodies/Shared'
+      responses:
+        "200":
+          description: ok
+    parameters:
+      - $ref: '#/components/parameters/Trace'
+components:
+  parameters:
+    Trace:
+      name: trace
+      in: query
+      schema:
+        type: string
+  requestBodies:
+    Shared:
+      content:
+        text/plain:
+          schema:
+            type: object
+      required: true
+`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.expected, upgradeYAML(t, tt.input), "upgraded document should keep the API's meaning")
+		})
+	}
+}
+
+func TestUpgrade_ArrayParameterStyle_Success(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		in              string
+		format          string
+		expectedStyle   openapi.SerializationStyle
+		expectedExplode bool
+	}{
+		{name: "query default", in: "query", format: "", expectedStyle: openapi.SerializationStyleForm, expectedExplode: false},
+		{name: "query csv", in: "query", format: "collectionFormat: csv", expectedStyle: openapi.SerializationStyleForm, expectedExplode: false},
+		{name: "query multi", in: "query", format: "collectionFormat: multi", expectedStyle: openapi.SerializationStyleForm, expectedExplode: true},
+		{name: "query ssv", in: "query", format: "collectionFormat: ssv", expectedStyle: openapi.SerializationStyleSpaceDelimited, expectedExplode: false},
+		{name: "query pipes", in: "query", format: "collectionFormat: pipes", expectedStyle: openapi.SerializationStylePipeDelimited, expectedExplode: false},
+		{name: "path default", in: "path", format: "", expectedStyle: openapi.SerializationStyleSimple, expectedExplode: false},
+		{name: "path csv", in: "path", format: "collectionFormat: csv", expectedStyle: openapi.SerializationStyleSimple, expectedExplode: false},
+		{name: "path pipes", in: "path", format: "collectionFormat: pipes", expectedStyle: openapi.SerializationStyleSimple, expectedExplode: false},
+		{name: "header default", in: "header", format: "", expectedStyle: openapi.SerializationStyleSimple, expectedExplode: false},
+		{name: "header csv", in: "header", format: "collectionFormat: csv", expectedStyle: openapi.SerializationStyleSimple, expectedExplode: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			actual := upgradeYAML(t, `swagger: "2.0"
+info: {title: t, version: "1"}
+paths:
+  /items/{ids}:
+    get:
+      parameters:
+        - name: ids
+          in: `+tt.in+`
+          required: true
+          type: array
+          items: {type: string}
+          `+tt.format+`
+      responses: {"200": {description: ok}}
+`)
+
+			expected := `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /items/{ids}:
+    get:
+      parameters:
+        - name: ids
+          in: ` + tt.in + `
+          required: true
+          style: ` + string(tt.expectedStyle) + `
+          explode: ` + strconv.FormatBool(tt.expectedExplode) + `
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        "200":
+          description: ok
+`
+			assert.Equal(t, expected, actual, "array parameter should keep its serialization")
+		})
+	}
+}
+
+// upgradeYAML upgrades a Swagger 2.0 YAML document, checks the result is valid OpenAPI and returns it as YAML.
+func upgradeYAML(t *testing.T, input string) string {
+	t.Helper()
+	ctx := t.Context()
+
+	swDoc, validationErrs, err := Unmarshal(ctx, strings.NewReader(input))
+	require.NoError(t, err, "unmarshal should succeed")
+	require.Empty(t, validationErrs, "swagger should be valid")
+
+	oaDoc, err := Upgrade(ctx, swDoc)
+	require.NoError(t, err, "upgrade should succeed")
+	require.NotNil(t, oaDoc, "openapi document should not be nil")
+	oaDoc.GetCore().SetConfig(swDoc.GetCore().GetConfig())
+
+	var buf bytes.Buffer
+	require.NoError(t, marshaller.Marshal(ctx, oaDoc, &buf), "marshal should succeed")
+	output := buf.String()
+
+	_, validationErrs, err = openapi.Unmarshal(ctx, strings.NewReader(output))
+	require.NoError(t, err, "upgraded document should unmarshal")
+	require.Empty(t, validationErrs, "upgraded document should be valid")
+
+	return output
 }
 
 func TestUpgrade_Petstore_YAML_Success(t *testing.T) {
