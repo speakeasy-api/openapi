@@ -3,6 +3,7 @@ package swagger
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -443,7 +444,7 @@ func convertOperation(root *Swagger, src *Operation) *openapi.Operation {
 
 	// Determine consumes/produces for this operation
 	consumes := src.Consumes
-	if len(consumes) == 0 {
+	if consumes == nil { // an explicitly empty list clears the global one
 		consumes = root.Consumes
 	}
 	produces := src.Produces
@@ -593,25 +594,29 @@ func formMediaTypes(consumes []string, formParams []*Parameter) []string {
 		multipart  = "multipart/form-data"
 	)
 
-	for _, fp := range formParams {
-		if fp.GetType() == "file" {
-			return []string{multipart}
-		}
-	}
+	hasFile := slices.ContainsFunc(formParams, func(fp *Parameter) bool { return fp.GetType() == "file" })
 
 	var mediaTypes []string
 	for _, mt := range consumes {
-		switch strings.ToLower(strings.TrimSpace(mt)) {
-		case urlEncoded:
-			mediaTypes = append(mediaTypes, urlEncoded)
-		case multipart:
-			mediaTypes = append(mediaTypes, multipart)
+		base := baseMediaType(mt)
+		if base == multipart || (base == urlEncoded && !hasFile) {
+			mediaTypes = append(mediaTypes, strings.TrimSpace(mt))
 		}
 	}
-	if len(mediaTypes) == 0 {
+	switch {
+	case len(mediaTypes) > 0:
+		return mediaTypes
+	case hasFile:
+		return []string{multipart}
+	default:
 		return []string{urlEncoded}
 	}
-	return mediaTypes
+}
+
+// baseMediaType returns the lowercased media type without parameters such as charset.
+func baseMediaType(mediaType string) string {
+	base, _, _ := strings.Cut(mediaType, ";")
+	return strings.ToLower(strings.TrimSpace(base))
 }
 
 func schemaForSwaggerParamType(p *Parameter, copyDescription bool) *oas3.JSONSchema[oas3.Referenceable] {
