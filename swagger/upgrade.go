@@ -538,25 +538,31 @@ func convertOperation(root *Swagger, src *Operation) *openapi.Operation {
 
 	// Build requestBody from formData if any
 	if dst.RequestBody == nil && len(formParams) > 0 {
-
 		obj := &oas3.Schema{
 			Type:       oas3.NewTypeFromString(oas3.SchemaType("object")),
 			Properties: sequencedmap.New[string, *oas3.JSONSchema[oas3.Referenceable]](),
 		}
-		// required list is optional; omitted for minimal conversion
 		for _, fp := range formParams {
 			propSchema := schemaForSwaggerParamType(fp, true)
 			obj.Properties.Set(fp.Name, propSchema)
+			if fp.GetRequired() {
+				obj.Required = append(obj.Required, fp.Name)
+			}
 		}
 
 		rb := &openapi.RequestBody{
-			Required: pointer.From(anyRequired(formParams)),
+			Required: pointer.From(len(obj.Required) > 0),
 			Content:  sequencedmap.New[string, *openapi.MediaType](),
 		}
 		for _, mt := range formMediaTypes(consumes, formParams) {
-			rb.Content.Set(mt, &openapi.MediaType{
+			mediaType := &openapi.MediaType{
 				Schema: oas3.NewJSONSchemaFromSchema[oas3.Referenceable](obj),
-			})
+			}
+			// OAS3.0 ignores style/explode for multipart, where arrays are always sent as one part per item
+			if mt == mediaTypeFormURLEncoded {
+				mediaType.Encoding = formArrayEncodings(formParams)
+			}
+			rb.Content.Set(mt, mediaType)
 		}
 		dst.RequestBody = openapi.NewReferencedRequestBodyFromRequestBody(rb)
 	}
@@ -576,40 +582,62 @@ func convertOperation(root *Swagger, src *Operation) *openapi.Operation {
 	return dst
 }
 
-func anyRequired(params []*Parameter) bool {
-	for _, p := range params {
-		if p.GetRequired() {
-			return true
+const (
+	mediaTypeFormURLEncoded = "application/x-www-form-urlencoded"
+	mediaTypeMultipartForm  = "multipart/form-data"
+)
+
+// formArrayEncodings maps the collectionFormat of array form fields to encodings keyed by field name.
+// Returns nil if there are no array fields.
+func formArrayEncodings(formParams []*Parameter) *sequencedmap.Map[string, *openapi.Encoding] {
+	var encodings *sequencedmap.Map[string, *openapi.Encoding]
+	for _, fp := range formParams {
+		if fp == nil || fp.GetType() != "array" {
+			continue
 		}
+
+		// A missing collectionFormat means csv. tsv has no OAS3 equivalent, so it falls back to csv too.
+		style, explode := openapi.SerializationStyleForm, false
+		if fp.CollectionFormat != nil {
+			switch *fp.CollectionFormat {
+			case CollectionFormatMulti:
+				explode = true
+			case CollectionFormatSSV:
+				style = openapi.SerializationStyleSpaceDelimited
+			case CollectionFormatPipes:
+				style = openapi.SerializationStylePipeDelimited
+			default:
+			}
+		}
+
+		if encodings == nil {
+			encodings = sequencedmap.New[string, *openapi.Encoding]()
+		}
+		encodings.Set(fp.Name, &openapi.Encoding{Style: &style, Explode: &explode})
 	}
-	return false
+	return encodings
 }
 
 // formMediaTypes returns the request body media types for formData parameters: the form types the operation consumes,
 // or application/x-www-form-urlencoded if it doesn't declare one. File fields can only be sent as multipart/form-data.
 func formMediaTypes(consumes []string, formParams []*Parameter) []string {
-	const (
-		urlEncoded = "application/x-www-form-urlencoded"
-		multipart  = "multipart/form-data"
-	)
-
 	for _, fp := range formParams {
 		if fp.GetType() == "file" {
-			return []string{multipart}
+			return []string{mediaTypeMultipartForm}
 		}
 	}
 
 	var mediaTypes []string
 	for _, mt := range consumes {
 		switch strings.ToLower(strings.TrimSpace(mt)) {
-		case urlEncoded:
-			mediaTypes = append(mediaTypes, urlEncoded)
-		case multipart:
-			mediaTypes = append(mediaTypes, multipart)
+		case mediaTypeFormURLEncoded:
+			mediaTypes = append(mediaTypes, mediaTypeFormURLEncoded)
+		case mediaTypeMultipartForm:
+			mediaTypes = append(mediaTypes, mediaTypeMultipartForm)
 		}
 	}
 	if len(mediaTypes) == 0 {
-		return []string{urlEncoded}
+		return []string{mediaTypeFormURLEncoded}
 	}
 	return mediaTypes
 }
