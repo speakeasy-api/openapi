@@ -1,7 +1,9 @@
 name: Dependabot Go Mod Tidy
 
 on:
-  pull_request_target:
+  # GitHub blocks pull_request_target by default in public repos. Dependabot branches live in this repo, so
+  # pull_request can still push to them using the job's contents: write permission.
+  pull_request:
     branches: [main]
 
 jobs:
