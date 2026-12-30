@@ -1076,6 +1076,7 @@ paths:
         - {name: multi, in: formData, type: array, items: {type: string}, collectionFormat: multi}
         - {name: ssv, in: formData, type: array, items: {type: string}, collectionFormat: ssv}
         - {name: pipes, in: formData, type: array, items: {type: string}, collectionFormat: pipes}
+        - {name: tsv, in: formData, type: array, items: {type: string}, collectionFormat: tsv}
       responses: {"200": {description: ok}}
 `,
 			expected: `openapi: 3.0.0
@@ -1111,6 +1112,10 @@ paths:
                   type: array
                   items:
                     type: string
+                tsv:
+                  type: array
+                  items:
+                    type: string
               required:
                 - id
                 - default
@@ -1126,6 +1131,9 @@ paths:
                 explode: false
               pipes:
                 style: pipeDelimited
+                explode: false
+              tsv:
+                style: form
                 explode: false
           multipart/form-data:
             schema:
@@ -1148,6 +1156,10 @@ paths:
                   items:
                     type: string
                 pipes:
+                  type: array
+                  items:
+                    type: string
+                tsv:
                   type: array
                   items:
                     type: string
