@@ -538,13 +538,6 @@ func convertOperation(root *Swagger, src *Operation) *openapi.Operation {
 
 	// Build requestBody from formData if any
 	if dst.RequestBody == nil && len(formParams) > 0 {
-		mediaType := "application/x-www-form-urlencoded"
-		for _, fp := range formParams {
-			if fp.Type != nil && *fp.Type == "file" {
-				mediaType = "multipart/form-data"
-				break
-			}
-		}
 
 		obj := &oas3.Schema{
 			Type:       oas3.NewTypeFromString(oas3.SchemaType("object")),
@@ -558,7 +551,12 @@ func convertOperation(root *Swagger, src *Operation) *openapi.Operation {
 
 		rb := &openapi.RequestBody{
 			Required: pointer.From(anyRequired(formParams)),
-			Content:  sequencedmap.New(sequencedmap.NewElem(mediaType, &openapi.MediaType{Schema: oas3.NewJSONSchemaFromSchema[oas3.Referenceable](obj)})),
+			Content:  sequencedmap.New[string, *openapi.MediaType](),
+		}
+		for _, mt := range formMediaTypes(consumes, formParams) {
+			rb.Content.Set(mt, &openapi.MediaType{
+				Schema: oas3.NewJSONSchemaFromSchema[oas3.Referenceable](obj),
+			})
 		}
 		dst.RequestBody = openapi.NewReferencedRequestBodyFromRequestBody(rb)
 	}
@@ -587,69 +585,111 @@ func anyRequired(params []*Parameter) bool {
 	return false
 }
 
+// formMediaTypes returns the request body media types for formData parameters: the form types the operation consumes,
+// or application/x-www-form-urlencoded if it doesn't declare one. File fields can only be sent as multipart/form-data.
+func formMediaTypes(consumes []string, formParams []*Parameter) []string {
+	const (
+		urlEncoded = "application/x-www-form-urlencoded"
+		multipart  = "multipart/form-data"
+	)
+
+	for _, fp := range formParams {
+		if fp.GetType() == "file" {
+			return []string{multipart}
+		}
+	}
+
+	var mediaTypes []string
+	for _, mt := range consumes {
+		switch strings.ToLower(strings.TrimSpace(mt)) {
+		case urlEncoded:
+			mediaTypes = append(mediaTypes, urlEncoded)
+		case multipart:
+			mediaTypes = append(mediaTypes, multipart)
+		}
+	}
+	if len(mediaTypes) == 0 {
+		return []string{urlEncoded}
+	}
+	return mediaTypes
+}
+
 func schemaForSwaggerParamType(p *Parameter, copyDescription bool) *oas3.JSONSchema[oas3.Referenceable] {
 	if p == nil {
 		return nil
 	}
-	switch {
-	case p.Type != nil && *p.Type == "array":
-		items := &oas3.Schema{Type: oas3.NewTypeFromString(oas3.SchemaType("string"))}
-		if p.Items != nil {
-			if p.Items.Type != "" {
-				items.Type = oas3.NewTypeFromString(oas3.SchemaType(strings.ToLower(p.Items.Type)))
-			}
-			// Preserve enum and default from items
-			if len(p.Items.Enum) > 0 {
-				items.Enum = make([]values.Value, len(p.Items.Enum))
-				copy(items.Enum, p.Items.Enum)
-			}
-			if p.Items.Default != nil {
-				items.Default = p.Items.Default
-			}
-		}
-		return oas3.NewJSONSchemaFromSchema[oas3.Referenceable](&oas3.Schema{
-			Type:  oas3.NewTypeFromString(oas3.SchemaType("array")),
-			Items: oas3.NewJSONSchemaFromSchema[oas3.Referenceable](items),
-		})
-	case p.Type != nil && *p.Type == "file":
-		schema := &oas3.Schema{
+
+	var schema *oas3.Schema
+	if p.GetType() == "file" {
+		schema = &oas3.Schema{
 			Type:   oas3.NewTypeFromString(oas3.SchemaType("string")),
 			Format: pointer.From("binary"),
 		}
-		if p.Description != nil && copyDescription {
-			schema.Description = p.Description
-		}
-		return oas3.NewJSONSchemaFromSchema[oas3.Referenceable](schema)
-	case p.Type != nil && *p.Type != "":
-		schema := &oas3.Schema{
-			Type: oas3.NewTypeFromString(oas3.SchemaType(strings.ToLower(*p.Type))),
-		}
-		if p.Description != nil && copyDescription {
-			schema.Description = p.Description
-		}
-		if p.Format != nil {
-			schema.Format = p.Format
-		}
-		if p.Minimum != nil {
-			schema.Minimum = p.Minimum
-		}
-		if p.Maximum != nil {
-			schema.Maximum = p.Maximum
-		}
-		if len(p.Enum) > 0 {
-			schema.Enum = make([]values.Value, len(p.Enum))
-			copy(schema.Enum, p.Enum)
-		}
-		if p.Default != nil {
-			schema.Default = p.Default
-		}
-		return oas3.NewJSONSchemaFromSchema[oas3.Referenceable](schema)
-	default:
-		// Body parameter case should not call this; fall back to string
-		return oas3.NewJSONSchemaFromSchema[oas3.Referenceable](&oas3.Schema{
-			Type: oas3.NewTypeFromString(oas3.SchemaType("string")),
+	} else {
+		schema = schemaForSwaggerItems(&Items{
+			Type:             p.GetType(),
+			Format:           p.Format,
+			Items:            p.Items,
+			Default:          p.Default,
+			Maximum:          p.Maximum,
+			ExclusiveMaximum: p.ExclusiveMaximum,
+			Minimum:          p.Minimum,
+			ExclusiveMinimum: p.ExclusiveMinimum,
+			MaxLength:        p.MaxLength,
+			MinLength:        p.MinLength,
+			Pattern:          p.Pattern,
+			MaxItems:         p.MaxItems,
+			MinItems:         p.MinItems,
+			UniqueItems:      p.UniqueItems,
+			Enum:             p.Enum,
+			MultipleOf:       p.MultipleOf,
 		})
 	}
+	if copyDescription {
+		schema.Description = p.Description
+	}
+	return oas3.NewJSONSchemaFromSchema[oas3.Referenceable](schema)
+}
+
+// schemaForSwaggerItems converts the JSON Schema subset shared by Swagger 2.0 items, non-body parameters and headers.
+// A missing type falls back to string.
+func schemaForSwaggerItems(src *Items) *oas3.Schema {
+	if src == nil {
+		return &oas3.Schema{Type: oas3.NewTypeFromString(oas3.SchemaType("string"))}
+	}
+
+	schemaType := strings.ToLower(src.Type)
+	if schemaType == "" {
+		schemaType = "string"
+	}
+
+	schema := &oas3.Schema{
+		Type:        oas3.NewTypeFromString(oas3.SchemaType(schemaType)),
+		Format:      src.Format,
+		Default:     src.Default,
+		Maximum:     src.Maximum,
+		Minimum:     src.Minimum,
+		MaxLength:   src.MaxLength,
+		MinLength:   src.MinLength,
+		Pattern:     src.Pattern,
+		MaxItems:    src.MaxItems,
+		MinItems:    src.MinItems,
+		UniqueItems: src.UniqueItems,
+		MultipleOf:  src.MultipleOf,
+	}
+	if src.ExclusiveMaximum != nil {
+		schema.ExclusiveMaximum = oas3.NewExclusiveMaximumFromBool(*src.ExclusiveMaximum)
+	}
+	if src.ExclusiveMinimum != nil {
+		schema.ExclusiveMinimum = oas3.NewExclusiveMinimumFromBool(*src.ExclusiveMinimum)
+	}
+	if len(src.Enum) > 0 {
+		schema.Enum = append([]values.Value{}, src.Enum...)
+	}
+	if schemaType == "array" {
+		schema.Items = oas3.NewJSONSchemaFromSchema[oas3.Referenceable](schemaForSwaggerItems(src.Items))
+	}
+	return schema
 }
 
 func convertParameter(p *Parameter) *openapi.Parameter {
@@ -789,26 +829,27 @@ func convertResponseHeaders(hdrs *sequencedmap.Map[string, *Header]) *sequencedm
 		dst := &openapi.Header{
 			Description: h.Description,
 			Schema: func() *oas3.JSONSchema[oas3.Referenceable] {
-				// Convert simple header types
 				if h.Type == "" {
 					return nil
 				}
-				switch strings.ToLower(h.Type) {
-				case "array":
-					items := &oas3.Schema{Type: oas3.NewTypeFromString(oas3.SchemaType("string"))}
-					if h.Items != nil && h.Items.Type != "" {
-						items.Type = oas3.NewTypeFromString(oas3.SchemaType(strings.ToLower(h.Items.Type)))
-					}
-					return oas3.NewJSONSchemaFromSchema[oas3.Referenceable](&oas3.Schema{
-						Type:  oas3.NewTypeFromString(oas3.SchemaType("array")),
-						Items: oas3.NewJSONSchemaFromSchema[oas3.Referenceable](items),
-					})
-				default:
-					return oas3.NewJSONSchemaFromSchema[oas3.Referenceable](&oas3.Schema{
-						Type:   oas3.NewTypeFromString(oas3.SchemaType(strings.ToLower(h.Type))),
-						Format: h.Format,
-					})
-				}
+				return oas3.NewJSONSchemaFromSchema[oas3.Referenceable](schemaForSwaggerItems(&Items{
+					Type:             h.Type,
+					Format:           h.Format,
+					Items:            h.Items,
+					Default:          h.Default,
+					Maximum:          h.Maximum,
+					ExclusiveMaximum: h.ExclusiveMaximum,
+					Minimum:          h.Minimum,
+					ExclusiveMinimum: h.ExclusiveMinimum,
+					MaxLength:        h.MaxLength,
+					MinLength:        h.MinLength,
+					Pattern:          h.Pattern,
+					MaxItems:         h.MaxItems,
+					MinItems:         h.MinItems,
+					UniqueItems:      h.UniqueItems,
+					Enum:             h.Enum,
+					MultipleOf:       h.MultipleOf,
+				}))
 			}(),
 			Extensions: copyExtensions(h.Extensions),
 		}
