@@ -30,6 +30,7 @@ import (
 //   - in: formData -> requestBody with x-www-form-urlencoded or multipart/form-data schema
 //   - other parameters carried over with schema and style/explode derived from collectionFormat
 //
+// - path-level body/formData parameters -> requestBody on each operation under the path
 // - responses: schema/examples -> content[mediaType].schema/example
 // - Rewrites JSON Schema $ref targets from "#/definitions/..." to "#/components/schemas/..."
 func Upgrade(ctx context.Context, src *Swagger) (*openapi.OpenAPI, error) {
@@ -170,8 +171,12 @@ func buildServers(src *Swagger) []*openapi.Server {
 	schemes := src.GetSchemes()
 
 	if host == "" {
-		// No absolute server configured; rely on default "/" server (OpenAPI.GetServers fallback)
-		return nil
+		if basePath == "" || basePath == "/" {
+			// Rely on default "/" server (OpenAPI.GetServers fallback)
+			return nil
+		}
+		// Without a host the API is served from wherever the document is hosted, which a relative URL expresses
+		return []*openapi.Server{{URL: ensureLeadingSlash(basePath)}}
 	}
 
 	pathsuffix := basePath
@@ -365,26 +370,22 @@ func convertPaths(src *Swagger) *openapi.Paths {
 
 func convertPathItem(root *Swagger, src *PathItem) *openapi.PathItem {
 	dst := openapi.NewPathItem()
-	// Path-level parameters (non-body only in OAS3)
+	// OAS3 has no path-level requestBody, so body/formData parameters are passed down to each operation
+	var payloadParams []*ReferencedParameter
 	for _, rp := range src.Parameters {
 		if rp == nil {
 			continue
 		}
+		if p := resolveParameter(root, rp); p != nil && isPayloadParameter(p) {
+			payloadParams = append(payloadParams, rp)
+			continue
+		}
 		if rp.IsReference() {
-			// Resolve reference name to decide if body or not
 			name := localComponentName(rp.GetReference())
 			if name == "" {
 				continue
 			}
-			if root.Parameters != nil {
-				if gp, ok := root.Parameters.Get(name); ok && gp != nil {
-					if gp.In == ParameterInBody {
-						// skip; cannot put body parameter at path level; OAS3 has no path-level requestBody
-						continue
-					}
-				}
-			}
-			// Non-body parameter reference -> components.parameters
+			// Non-payload parameter reference -> components.parameters
 			ref := references.Reference("#/components/parameters/" + name)
 			if dst.Parameters == nil {
 				dst.Parameters = []*openapi.ReferencedParameter{}
@@ -393,7 +394,7 @@ func convertPathItem(root *Swagger, src *PathItem) *openapi.PathItem {
 			continue
 		}
 		// Inline
-		if srcp := rp.GetObject(); srcp != nil && srcp.In != ParameterInBody {
+		if srcp := rp.GetObject(); srcp != nil {
 			if dst.Parameters == nil {
 				dst.Parameters = []*openapi.ReferencedParameter{}
 			}
@@ -406,13 +407,72 @@ func convertPathItem(root *Swagger, src *PathItem) *openapi.PathItem {
 		if op == nil {
 			continue
 		}
-		dst.Set(openapi.HTTPMethod(strings.ToLower(string(method))), convertOperation(root, op))
+		dst.Set(openapi.HTTPMethod(strings.ToLower(string(method))), convertOperation(root, op, payloadParams))
 	}
 
 	return dst
 }
 
-func convertOperation(root *Swagger, src *Operation) *openapi.Operation {
+// resolveParameter returns the parameter definition, looking up references in the global parameters.
+// It returns nil if the parameter can't be resolved.
+func resolveParameter(root *Swagger, rp *ReferencedParameter) *Parameter {
+	if rp == nil {
+		return nil
+	}
+	if !rp.IsReference() {
+		return rp.GetObject()
+	}
+	if root == nil || root.Parameters == nil {
+		return nil
+	}
+	p, _ := root.Parameters.Get(localComponentName(rp.GetReference()))
+	return p
+}
+
+// isPayloadParameter reports whether the parameter is sent in the request payload.
+func isPayloadParameter(p *Parameter) bool {
+	return p != nil && (p.In == ParameterInBody || p.In == ParameterInFormData)
+}
+
+// inheritedPayloadParameters returns the path-level body/formData parameters that apply to an operation.
+// An operation's own parameters win: a body replaces any inherited payload, a formData field replaces the
+// inherited field of the same name, and any formData field rules out an inherited body as they can't coexist.
+func inheritedPayloadParameters(root *Swagger, pathParams, opParams []*ReferencedParameter) []*ReferencedParameter {
+	formFields := map[string]struct{}{}
+	for _, rp := range opParams {
+		p := resolveParameter(root, rp)
+		if p == nil {
+			continue
+		}
+		switch p.In {
+		case ParameterInBody:
+			return nil
+		case ParameterInFormData:
+			formFields[p.Name] = struct{}{}
+		default:
+			// Not part of the payload
+		}
+	}
+
+	var inherited []*ReferencedParameter
+	for _, rp := range pathParams {
+		p := resolveParameter(root, rp)
+		if p == nil {
+			continue
+		}
+		if p.In == ParameterInBody && len(formFields) > 0 {
+			continue
+		}
+		if _, overridden := formFields[p.Name]; overridden {
+			continue
+		}
+		inherited = append(inherited, rp)
+	}
+	return inherited
+}
+
+// convertOperation converts an operation. pathPayloadParams are the body/formData parameters declared on its path item.
+func convertOperation(root *Swagger, src *Operation, pathPayloadParams []*ReferencedParameter) *openapi.Operation {
 	dst := &openapi.Operation{
 		OperationID: src.OperationID,
 		Summary:     src.Summary,
@@ -426,8 +486,8 @@ func convertOperation(root *Swagger, src *Operation) *openapi.Operation {
 		dst.Tags = append([]string{}, src.Tags...)
 	}
 
-	// Security requirements
-	if len(src.Security) > 0 {
+	// Security requirements (an empty list is meaningful: it removes the top-level security)
+	if src.Security != nil {
 		dst.Security = make([]*openapi.SecurityRequirement, 0, len(src.Security))
 		for _, req := range src.Security {
 			if req == nil {
@@ -461,7 +521,8 @@ func convertOperation(root *Swagger, src *Operation) *openapi.Operation {
 	formParams := []*Parameter{}
 	var bodyParam *Parameter
 
-	for _, rp := range src.Parameters {
+	params := append(inheritedPayloadParameters(root, pathPayloadParams, src.Parameters), src.Parameters...)
+	for _, rp := range params {
 		if rp == nil {
 			continue
 		}
@@ -682,36 +743,39 @@ func convertParameter(p *Parameter) *openapi.Parameter {
 	// schema from type/format/items (non-body only)
 	if p.In != ParameterInBody {
 		dst.Schema = schemaForSwaggerParamType(p, false)
-		// collectionFormat -> style/explode
-		if p.CollectionFormat != nil {
-			switch *p.CollectionFormat {
-			case CollectionFormatMulti:
-				// style=form explode=true (default for query)
-				style := openapi.SerializationStyleForm
-				dst.Style = &style
-				dst.Explode = pointer.From(true)
-			case CollectionFormatCSV:
-				style := openapi.SerializationStyleForm
-				dst.Style = &style
-				dst.Explode = pointer.From(false)
-			case CollectionFormatSSV:
-				style := openapi.SerializationStyleSpaceDelimited
-				dst.Style = &style
-				dst.Explode = pointer.From(false)
-			case CollectionFormatPipes:
-				style := openapi.SerializationStylePipeDelimited
-				dst.Style = &style
-				dst.Explode = pointer.From(false)
-			default:
-				// tsv or unknown -> default form + explode=false
-				style := openapi.SerializationStyleForm
-				dst.Style = &style
-				dst.Explode = pointer.From(false)
-			}
+		// collectionFormat only applies to arrays
+		if p.Type != nil && *p.Type == "array" {
+			style, explode := styleForCollectionFormat(dst.In, p.CollectionFormat)
+			dst.Style = &style
+			dst.Explode = &explode
 		}
 	}
 
 	return dst
+}
+
+// styleForCollectionFormat maps a Swagger 2.0 collectionFormat to the OAS3 style and explode for an array parameter.
+// A missing collectionFormat means csv in Swagger 2.0, whereas OAS3 query parameters default to explode=true.
+func styleForCollectionFormat(in openapi.ParameterIn, format *CollectionFormat) (openapi.SerializationStyle, bool) {
+	if in != openapi.ParameterInQuery {
+		// simple (comma separated) is the only array style OAS3 allows in both path and header,
+		// so ssv, tsv and pipes have no equivalent there
+		return openapi.SerializationStyleSimple, false
+	}
+	if format == nil {
+		return openapi.SerializationStyleForm, false
+	}
+	switch *format {
+	case CollectionFormatMulti:
+		return openapi.SerializationStyleForm, true
+	case CollectionFormatSSV:
+		return openapi.SerializationStyleSpaceDelimited, false
+	case CollectionFormatPipes:
+		return openapi.SerializationStylePipeDelimited, false
+	default:
+		// csv, plus tsv which has no OAS3 equivalent
+		return openapi.SerializationStyleForm, false
+	}
 }
 
 func convertReferencedResponse(rr *ReferencedResponse, produces []string) *openapi.ReferencedResponse {
@@ -826,11 +890,14 @@ func convertGlobalParameters(src *Swagger) *sequencedmap.Map[string, *openapi.Re
 		if p == nil {
 			continue
 		}
-		if p.In == ParameterInBody {
-			// Skip; handled as requestBodies
+		if isPayloadParameter(p) {
+			// Skip; body becomes a requestBodies component and formData is inlined into each operation's requestBody
 			continue
 		}
 		out.Set(name, openapi.NewReferencedParameterFromParameter(convertParameter(p)))
+	}
+	if out.Len() == 0 {
+		return nil
 	}
 	return out
 }
