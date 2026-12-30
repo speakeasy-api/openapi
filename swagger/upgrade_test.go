@@ -1237,6 +1237,43 @@ paths:
                 default: a
 `,
 		},
+		{
+			name: "missing types and items fall back to string",
+			input: `swagger: "2.0"
+info: {title: t, version: "1"}
+paths:
+  /x:
+    get:
+      parameters:
+        - {name: untyped, in: query}
+        - {name: no-items, in: query, type: array, collectionFormat: multi}
+      responses: {"200": {description: ok}}
+`,
+			expected: `openapi: 3.0.0
+info:
+  title: t
+  version: "1"
+paths:
+  /x:
+    get:
+      parameters:
+        - name: untyped
+          in: query
+          schema:
+            type: string
+        - name: no-items
+          in: query
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        "200":
+          description: ok
+`,
+		},
 	}
 
 	for _, tt := range tests {
